@@ -257,6 +257,17 @@ public final class Ring: NSObject, @preconcurrency CBCentralManagerDelegate,
     case "scan":
       if manager.state == .poweredOn {
         manager.scanForPeripherals(withServices: nil)
+        // A ring already connected as a system input device may stop advertising.
+        // The session still applies its device filter to these scan candidates.
+        let hidService = CBUUID(string: "1812")
+        for peripheral in manager.retrieveConnectedPeripherals(withServices: [hidService]) {
+          emit(
+            "scan",
+            [
+              peripheral.identifier.uuidString, peripheral.name ?? "", 0, "unknown",
+              [hidService.uuidString.lowercased()], [UInt8](),
+            ] as [Any])
+        }
       } else {
         send(["error", id])
       }

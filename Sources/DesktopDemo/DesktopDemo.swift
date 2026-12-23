@@ -121,8 +121,9 @@ private struct DemoView: View {
           HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
               Text(device.name).fontWeight(.medium)
-              Text("\(device.rssi) dBm").font(.caption.monospacedDigit()).foregroundColor(
-                .secondary)
+              Text(device.rssi == 0 ? t("Connected to macOS", "已连接到 macOS") : "\(device.rssi) dBm")
+                .font(.caption.monospacedDigit()).foregroundColor(
+                  .secondary)
             }
             Spacer()
             Button(t("Connect", "连接")) { model.connect(device) }
