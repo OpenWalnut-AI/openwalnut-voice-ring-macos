@@ -226,11 +226,14 @@ final class RingModel: ObservableObject {
     checking = true
     stoppingChecks = false
     var blocked = false
-    var recoveriesRemaining = 2
+    var measurementStopFailed = false
+    var recoveriesRemaining = 4
     let deferred: [RingCheck.Kind] = [.history, .sleep, .clips]
+    let measurements: [RingCheck.Kind] = [.heartRate, .temperature, .spo2]
     let order =
       includeMeasurements
-      ? RingCheck.Kind.allCases.filter { !deferred.contains($0) } + deferred
+      ? RingCheck.Kind.allCases.filter { $0.reading == nil && !deferred.contains($0) }
+        + measurements + deferred
       : RingCheck.Kind.allCases
     defer {
       checkReport = RingCheckReport(
@@ -244,9 +247,19 @@ final class RingModel: ObservableObject {
 
     for kind in order {
       guard let index = checks.firstIndex(where: { $0.id == kind }) else { continue }
-      if stoppingChecks || blocked || (!includeMeasurements && kind.reading != nil) {
-        skipCheck(
-          index, because: stoppingChecks ? .cancelled : blocked ? .dependency : .notSelected)
+      if stoppingChecks {
+        skipCheck(index, because: .cancelled)
+        continue
+      }
+      if !includeMeasurements && kind.reading != nil {
+        skipCheck(index, because: .notSelected)
+        continue
+      }
+      if (blocked && kind != .clips)
+        || (measurementStopFailed
+          && (kind.reading != nil || deferred.contains(kind) && kind != .clips))
+      {
+        skipCheck(index, because: measurementStopFailed ? .stopFailed : .dependency)
         continue
       }
 
@@ -287,7 +300,7 @@ final class RingModel: ObservableObject {
         checks[index].result.reason = issue?.rawValue ?? "sdkError"
         checks[index].detail =
           issue.map { text($0.label.0, $0.label.1) } ?? error.localizedDescription
-        if issue == .disconnected || issue == .stopFailed { blocked = true }
+        if issue == .stopFailed { measurementStopFailed = true }
       }
       checks[index].result.durationMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
       if [.initialization, .bluetooth, .connection, .battery].contains(kind)

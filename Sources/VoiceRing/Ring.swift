@@ -2,6 +2,7 @@ import AVFoundation
 import CoreBluetooth
 import CryptoKit
 import Foundation
+import OSLog
 import VoiceRingCore
 
 public struct RingError: LocalizedError {
@@ -15,6 +16,7 @@ public final class Ring: NSObject, @preconcurrency CBCentralManagerDelegate,
 {
   public typealias Object = [String: Any]
   public var onEvent: ((Object) -> Void)?
+  private let log = Logger(subsystem: "ai.walnut.voice-ring", category: "Bluetooth")
   private var context: UnsafeMutableRawPointer?
   private var timer: DispatchWorkItem?
   private var pending = [Int: CheckedContinuation<Any, Error>]()
@@ -326,12 +328,28 @@ public final class Ring: NSObject, @preconcurrency CBCentralManagerDelegate,
   public func centralManager(
     _ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?
   ) {
-    if peripheral === device { ended() }
+    if peripheral === device {
+      logBluetoothFailure("Connect failed", error)
+      ended()
+    }
   }
   public func centralManager(
     _ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?
   ) {
-    if peripheral === device { ended() }
+    if peripheral === device {
+      logBluetoothFailure("Peripheral disconnected", error)
+      ended()
+    }
+  }
+
+  private func logBluetoothFailure(_ operation: String, _ error: Error?) {
+    guard let error = error as NSError? else {
+      log.info("\(operation, privacy: .public)")
+      return
+    }
+    log.error(
+      "\(operation, privacy: .public): \(error.domain, privacy: .public) \(error.code, privacy: .public)"
+    )
   }
   private func ended() {
     emit("connect", "disconnected")
@@ -386,6 +404,7 @@ public final class Ring: NSObject, @preconcurrency CBCentralManagerDelegate,
   ) {
     guard p === device else { return }
     if error != nil || !c.isNotifying {
+      logBluetoothFailure("Notifications disabled", error)
       ended()
       return
     }
