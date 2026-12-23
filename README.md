@@ -19,6 +19,10 @@ Use **One-click test** to check initialization, Bluetooth, connection, battery, 
 
 Use **Stop test** to cancel queued checks and stop an active measurement. A history read may finish before the test stops. **Export report** saves each check's status, reason and duration as JSON. Readings, device identifiers and recordings stay out of the export.
 
+The full test runs heart rate, temperature and blood oxygen before downloading history. When the ring disconnects, the demo can reconnect to the saved device and retry the interrupted check once, with up to four reconnection attempts per run. An interrupted heart rate check uses a 10-second cycle after reconnection. Each measurement requires a completed reading to pass. If a measurement cannot be stopped, the checks that need an idle ring are skipped and the local recording list can still be checked.
+
+The sleep check first looks for sleep samples from the last seven days in synced history, then tries a dedicated read when the ring can provide one. An empty result appears as **No data**. A skipped row shows its reason, such as measurements excluded, a failed prerequisite, or cancellation.
+
 ## Build and run the CLI
 
 Use Xcode command line tools. Run the offline tests with swift test. Build the CLI with ./build.sh to embed its Bluetooth usage description. Run the following commands from the repository root.
