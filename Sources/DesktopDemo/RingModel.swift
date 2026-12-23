@@ -278,10 +278,14 @@ final class RingModel: ObservableObject {
             if stoppingChecks { throw CheckError.cancelled }
             throw CheckError.disconnected
           }
-          if kind.reading != nil {
+          if let reading = kind.reading {
             do { try await session.call("stopMeasurement") } catch { throw CheckError.stopFailed }
+            // Use the SDK's short heart-rate cycle after a transport timeout.
+            detail = try await checkMeasurement(
+              reading, on: session, shortRetry: reading == .heartRate)
+          } else {
+            detail = try await check(kind, on: session)
           }
-          detail = try await check(kind, on: session)
         }
         if stoppingChecks { throw CheckError.cancelled }
         checks[index].detail = detail
@@ -416,10 +420,13 @@ final class RingModel: ObservableObject {
     return nil
   }
 
-  private func checkMeasurement(_ reading: Reading, on session: Ring) async throws -> String {
+  private func checkMeasurement(_ reading: Reading, on session: Ring, shortRetry: Bool = false)
+    async throws -> String
+  {
     for attempt in 0...6 {
       try await waitForCheck(attempt == 0 ? 2 : 5.5)
-      let result = try await measure(reading, on: session)
+      let result = try await measure(
+        reading, on: session, seconds: reading == .temperature || shortRetry ? 10 : 30)
       if let error = result["error"] as? String {
         let sensorBusy =
           result["worn"] as? String == "busy"
@@ -441,7 +448,9 @@ final class RingModel: ObservableObject {
     throw CheckError.sensorBusy
   }
 
-  private func measure(_ reading: Reading, on session: Ring) async throws -> Ring.Object {
+  private func measure(_ reading: Reading, on session: Ring, seconds: Int) async throws
+    -> Ring.Object
+  {
     testReading = reading
     finalMeasurement = nil
     measurements = [:]
@@ -451,7 +460,7 @@ final class RingModel: ObservableObject {
       try await session.call(
         "measure",
         [
-          "kind": reading.rawValue, "seconds": reading == .temperature ? 10 : 30,
+          "kind": reading.rawValue, "seconds": seconds,
         ])
       let deadline = ProcessInfo.processInfo.systemUptime + 45
       while finalMeasurement == nil && ProcessInfo.processInfo.systemUptime < deadline {
