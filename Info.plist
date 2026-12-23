@@ -1,0 +1,5 @@
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>ai.walnut.voice-ring.demo</string>
+<key>CFBundleName</key><string>OpenWalnut Voice Ring</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Connect to your OpenWalnut Voice Ring and read its data.</string>
+</dict></plist>
