@@ -2,7 +2,20 @@
 
 Native Swift package for macOS 12+, Swift 5.9+, arm64 and x86_64. The package includes a protected static XCFramework and uses CoreBluetooth and AVFoundation. No Flutter installation is needed. Keep the QuickJS license with distributions.
 
-## Build and run
+## Run the desktop demo
+
+Build the SwiftUI demo from this repository on macOS.
+
+```sh
+./build-desktop.sh
+open "artifacts/OpenWalnut Voice Ring Native.app"
+```
+
+The local app bundle uses an ad hoc signature. To build a universal app, pass `--arch arm64 --arch x86_64` to the build script.
+
+Select **Scan** and grant Bluetooth access when macOS prompts. Choose **Connect** for a discovered ring. The status panel shows battery, firmware and steps. Use **Sync history** to read the ring's sample count. The measurement and touch controls show live results when supported by the firmware. The recordings panel asks for consent, stores files locally and plays the latest clip after saving. The language picker switches between English and Simplified Chinese.
+
+## Build and run the CLI
 
 Use Xcode command line tools. Run the offline tests with swift test. Build the CLI with ./build.sh to embed its Bluetooth usage description. Run the following commands from the repository root.
 
