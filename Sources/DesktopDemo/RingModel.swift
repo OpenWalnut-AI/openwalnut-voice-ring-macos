@@ -226,6 +226,7 @@ final class RingModel: ObservableObject {
     checking = true
     stoppingChecks = false
     var blocked = false
+    var recoveriesRemaining = 2
     let deferred: [RingCheck.Kind] = [.history, .sleep, .clips]
     let order =
       includeMeasurements
@@ -252,7 +253,23 @@ final class RingModel: ObservableObject {
       checks[index].result.status = .running
       let start = ProcessInfo.processInfo.systemUptime
       do {
-        let detail = try await check(kind, on: session)
+        let detail: String?
+        do {
+          detail = try await check(kind, on: session)
+        } catch  where canRecoverCheck(error, kind: kind, budget: recoveriesRemaining) {
+          recoveriesRemaining -= 1
+          checks[index].detail = text("Ring disconnected. Reconnecting…", "戒指已断开，正在重连…")
+          do {
+            try await restoreCheckConnection(session)
+          } catch {
+            if stoppingChecks { throw CheckError.cancelled }
+            throw CheckError.disconnected
+          }
+          if kind.reading != nil {
+            do { try await session.call("stopMeasurement") } catch { throw CheckError.stopFailed }
+          }
+          detail = try await check(kind, on: session)
+        }
         if stoppingChecks { throw CheckError.cancelled }
         checks[index].detail = detail
         checks[index].result.status = .passed
@@ -280,6 +297,23 @@ final class RingModel: ObservableObject {
       }
     }
     message = stoppingChecks ? text("Test stopped.", "测试已停止。") : text("Test finished.", "测试已完成。")
+  }
+
+  private func canRecoverCheck(_ error: Error, kind: RingCheck.Kind, budget: Int) -> Bool {
+    !stoppingChecks && budget > 0 && canReconnect
+      && ![.initialization, .bluetooth, .connection].contains(kind)
+      && (error as? CheckError) != .stopFailed
+      && ((error as? CheckError) == .disconnected || !connected)
+  }
+
+  private func restoreCheckConnection(_ session: Ring) async throws {
+    try await Task.sleep(nanoseconds: 750_000_000)
+    guard !stoppingChecks else { throw CheckError.cancelled }
+    try await prepareBluetooth(session)
+    guard !stoppingChecks else { throw CheckError.cancelled }
+    acceptState(try await session.call("reconnect"))
+    guard connected else { throw CheckError.disconnected }
+    guard !stoppingChecks else { throw CheckError.cancelled }
   }
 
   private func skipCheck(_ index: Int, because issue: CheckError) {
