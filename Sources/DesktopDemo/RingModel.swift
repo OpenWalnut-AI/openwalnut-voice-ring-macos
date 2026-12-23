@@ -43,10 +43,16 @@ final class RingModel: ObservableObject {
   @Published private(set) var touchCode: Int?
   @Published private(set) var message = ""
   @Published private(set) var failure: String?
+  @Published private(set) var checks: [RingCheck] = []
+  @Published private(set) var checking = false
+  @Published private(set) var stoppingChecks = false
+  @Published private(set) var checkReport: RingCheckReport?
 
   private var ring: Ring?
   private var existingClips: Set<String> = []
   private var closing = false
+  private var testReading: Reading?
+  private var finalMeasurement: Ring.Object?
   private var readyToClose: CheckedContinuation<Void, Never>?
 
   var isReady: Bool { ring != nil }
@@ -170,11 +176,245 @@ final class RingModel: ObservableObject {
 
   func close() async {
     closing = true
+    stopChecks()
     if busy {
       await withCheckedContinuation { readyToClose = $0 }
     }
     if let ring { await ring.close() }
     ring = nil
+  }
+
+  func runChecks(includeMeasurements: Bool) {
+    guard !scanning, !recording, !touching, reading == nil else { return }
+    run { session in
+      await self.executeChecks(session, includeMeasurements: includeMeasurements)
+    }
+  }
+
+  func stopChecks() {
+    if checking { stoppingChecks = true }
+  }
+
+  func reportData() -> Data? {
+    guard let checkReport else { return nil }
+    do {
+      let encoder = JSONEncoder()
+      encoder.dateEncodingStrategy = .iso8601
+      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+      return try encoder.encode(checkReport)
+    } catch {
+      reportExportFailed(error)
+      return nil
+    }
+  }
+
+  func reportSaved() {
+    failure = nil
+    message = text("Test report saved.", "测试报告已保存。")
+  }
+
+  func reportExportFailed(_ error: Error) {
+    failure = error.localizedDescription
+  }
+
+  private func executeChecks(_ session: Ring, includeMeasurements: Bool) async {
+    let startedAt = Date()
+    checks = RingCheck.Kind.allCases.map(RingCheck.init)
+    checkReport = nil
+    checking = true
+    stoppingChecks = false
+    var blocked = false
+    let deferred: [RingCheck.Kind] = [.history, .sleep, .clips]
+    let order =
+      includeMeasurements
+      ? RingCheck.Kind.allCases.filter { !deferred.contains($0) } + deferred
+      : RingCheck.Kind.allCases
+    defer {
+      checkReport = RingCheckReport(
+        startedAt: startedAt, endedAt: Date(), rows: checks.map(\.result))
+      checking = false
+      stoppingChecks = false
+      testReading = nil
+      finalMeasurement = nil
+    }
+
+    for kind in order {
+      guard let index = checks.firstIndex(where: { $0.id == kind }) else { continue }
+      if stoppingChecks || blocked || (!includeMeasurements && kind.reading != nil) {
+        skipCheck(
+          index, because: stoppingChecks ? .cancelled : blocked ? .dependency : .notSelected)
+        continue
+      }
+
+      checks[index].result.status = .running
+      let start = ProcessInfo.processInfo.systemUptime
+      do {
+        let detail = try await check(kind, on: session)
+        if stoppingChecks { throw CheckError.cancelled }
+        checks[index].detail = detail
+        checks[index].result.status = .passed
+      } catch  where stoppingChecks && (error as? CheckError) != .stopFailed {
+        skipCheck(index, because: .cancelled)
+      } catch let issue as CheckError where [.selectDevice, .noData, .cancelled].contains(issue) {
+        skipCheck(index, because: issue)
+      } catch {
+        let issue = error as? CheckError
+        checks[index].result.status = .failed
+        checks[index].result.reason = issue?.rawValue ?? "sdkError"
+        checks[index].detail =
+          issue.map { text($0.label.0, $0.label.1) } ?? error.localizedDescription
+        if issue == .disconnected || issue == .stopFailed { blocked = true }
+      }
+      checks[index].result.durationMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+      if [.initialization, .bluetooth, .connection, .battery].contains(kind)
+        && checks[index].result.status != .passed
+      {
+        blocked = true
+      }
+    }
+    message = stoppingChecks ? text("Test stopped.", "测试已停止。") : text("Test finished.", "测试已完成。")
+  }
+
+  private func skipCheck(_ index: Int, because issue: CheckError) {
+    checks[index].result.status = .skipped
+    checks[index].result.reason = issue.rawValue
+    checks[index].detail = text(issue.label.0, issue.label.1)
+  }
+
+  private func check(_ kind: RingCheck.Kind, on session: Ring) async throws -> String? {
+    if let reading = kind.reading { return try await checkMeasurement(reading, on: session) }
+
+    switch kind {
+    case .initialization:
+      guard let snapshot = try await session.call("state") as? Ring.Object,
+        snapshot["connected"] is Bool
+      else { throw CheckError.invalidResponse }
+      acceptState(snapshot)
+    case .bluetooth:
+      try await prepareBluetooth(session)
+    case .connection:
+      guard connected || canReconnect else { throw CheckError.selectDevice }
+      if !connected { acceptState(try await session.call("reconnect")) }
+      guard connected else { throw CheckError.disconnected }
+    case .battery:
+      acceptState(try await session.call("refresh"))
+      guard connected else { throw CheckError.disconnected }
+      guard let battery = state["battery"] as? Int, (0...102).contains(battery)
+      else { throw CheckError.invalidResponse }
+      if battery == 101 { return text("Charging", "充电中") }
+      if battery == 102 { return text("Charged", "已充满") }
+      return "\(battery)%"
+    case .firmware:
+      guard connected else { throw CheckError.disconnected }
+      guard let firmware = state["firmware"] as? String, !firmware.isEmpty
+      else { throw CheckError.noData }
+      return firmware
+    case .steps:
+      guard connected else { throw CheckError.disconnected }
+      guard let steps = state["steps"] as? Int else { throw CheckError.noData }
+      guard steps >= 0 else { throw CheckError.invalidResponse }
+      return text("\(steps) steps", "\(steps) 步")
+    case .details:
+      guard connected else { throw CheckError.disconnected }
+      acceptState(try await session.call("details"))
+      guard let details = state["details"] as? Ring.Object else { throw CheckError.noData }
+      let name = details["name"] as? String ?? "OpenWalnut Voice Ring"
+      if let interval = details["interval"] as? Int {
+        return name + " · "
+          + (interval == 0
+            ? text("Auto-measurement off", "定时测量关闭")
+            : text("Every \(interval) s", "每 \(interval) 秒"))
+      }
+      return name
+    case .history:
+      guard connected else { throw CheckError.disconnected }
+      guard let rows = try await session.call("syncHistory") as? [Ring.Object],
+        rows.allSatisfy({ ($0["timestamp"] as? Double ?? 0) > 0 })
+      else { throw CheckError.invalidResponse }
+      historyCount = rows.count
+      guard !rows.isEmpty else { throw CheckError.noData }
+      return text("\(rows.count) samples", "\(rows.count) 条记录")
+    case .sleep:
+      guard connected else { throw CheckError.disconnected }
+      let since = Int64(Date().addingTimeInterval(-7 * 86_400).timeIntervalSince1970 * 1000)
+      guard let rows = try await session.call("sleep", ["since": since]) as? [Ring.Object],
+        rows.allSatisfy({ $0["at"] is Double && $0["asleep"] is Bool })
+      else { throw CheckError.invalidResponse }
+      guard !rows.isEmpty else { throw CheckError.noData }
+      return text("\(rows.count) sampled points", "\(rows.count) 个采样点")
+    case .clips:
+      try await loadClips(session)
+      return text("\(clips.count) clips", "\(clips.count) 条录音")
+    case .spo2, .heartRate, .temperature:
+      throw CheckError.invalidResponse
+    }
+    return nil
+  }
+
+  private func checkMeasurement(_ reading: Reading, on session: Ring) async throws -> String {
+    for attempt in 0...6 {
+      try await waitForCheck(attempt == 0 ? 2 : 5.5)
+      let result = try await measure(reading, on: session)
+      if let error = result["error"] as? String {
+        let sensorBusy =
+          result["worn"] as? String == "busy"
+          || error.localizedCaseInsensitiveContains("ring is busy")
+        if sensorBusy && attempt < 6 { continue }
+        if sensorBusy { throw CheckError.sensorBusy }
+        throw RingMeasurementError(message: error)
+      }
+      let field = reading == .spo2 ? "oxygen" : reading.rawValue
+      guard let value = result[field] as? Double, value.isFinite, value > 0,
+        reading != .spo2 || value <= 100
+      else { throw CheckError.noReading }
+      switch reading {
+      case .spo2: return "\(value.formatted())%"
+      case .heartRate: return "\(value.formatted()) bpm"
+      case .temperature: return "\((value / 100).formatted()) °C"
+      }
+    }
+    throw CheckError.sensorBusy
+  }
+
+  private func measure(_ reading: Reading, on session: Ring) async throws -> Ring.Object {
+    testReading = reading
+    finalMeasurement = nil
+    measurements = [:]
+    defer { testReading = nil }
+    let outcome: Result<Ring.Object, Error>
+    do {
+      try await session.call(
+        "measure",
+        [
+          "kind": reading.rawValue, "seconds": reading == .temperature ? 10 : 30,
+        ])
+      let deadline = ProcessInfo.processInfo.systemUptime + 45
+      while finalMeasurement == nil && ProcessInfo.processInfo.systemUptime < deadline {
+        try await waitForCheck(0.2)
+      }
+      guard let result = finalMeasurement else { throw CheckError.noFinal }
+      outcome = .success(result)
+    } catch {
+      outcome = .failure(error)
+    }
+    if connected {
+      do { try await session.call("stopMeasurement") } catch { throw CheckError.stopFailed }
+    } else {
+      throw CheckError.disconnected
+    }
+    if stoppingChecks { throw CheckError.cancelled }
+    return try outcome.get()
+  }
+
+  private func waitForCheck(_ seconds: TimeInterval) async throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    repeat {
+      if stoppingChecks { throw CheckError.cancelled }
+      guard connected else { throw CheckError.disconnected }
+      let remaining = deadline - ProcessInfo.processInfo.systemUptime
+      if remaining <= 0 { return }
+      try await Task.sleep(nanoseconds: UInt64(min(remaining, 0.2) * 1_000_000_000))
+    } while true
   }
 
   private func prepareBluetooth(_ session: Ring) async throws {
@@ -289,6 +529,13 @@ final class RingModel: ObservableObject {
     case "vitals":
       if let result = value as? Ring.Object {
         measurements = result
+        if checking {
+          let isFinal = result["completed"] as? Bool == true || result["error"] is String
+          if isFinal && (result["kind"] as? String) == testReading?.rawValue {
+            finalMeasurement = result
+          }
+          return
+        }
         if let error = result["error"] as? String, !error.isEmpty {
           failure = error
           reading = nil
@@ -306,6 +553,11 @@ final class RingModel: ObservableObject {
 }
 
 private struct DemoBluetoothError: LocalizedError {
+  let message: String
+  var errorDescription: String? { message }
+}
+
+private struct RingMeasurementError: LocalizedError {
   let message: String
   var errorDescription: String? { message }
 }

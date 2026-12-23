@@ -15,6 +15,10 @@ The local app bundle uses an ad hoc signature. To build a universal app, pass `-
 
 Select **Scan** and grant Bluetooth access when macOS prompts. Choose **Connect** for a discovered ring. The status panel shows battery, firmware and steps. Use **Sync history** to read the ring's sample count. The measurement and touch controls show live results when supported by the firmware. The recordings panel asks for consent, stores files locally and plays the latest clip after saving. The language picker switches between English and Simplified Chinese.
 
+Use **One-click test** to check initialization, Bluetooth, connection, battery, firmware, steps, device details, history sync, sleep samples and the saved recording list. Select **I’m wearing the ring · Include measurements** to also test blood oxygen, heart rate and temperature. Test measurements rely on the ring's final reading. Empty history is shown as skipped. Recording and touch capture are available as separate manual tests.
+
+Use **Stop test** to cancel queued checks and stop an active measurement. A history read may finish before the test stops. **Export report** saves each check's status, reason and duration as JSON. Readings, device identifiers and recordings stay out of the export.
+
 ## Build and run the CLI
 
 Use Xcode command line tools. Run the offline tests with swift test. Build the CLI with ./build.sh to embed its Bluetooth usage description. Run the following commands from the repository root.

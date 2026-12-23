@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class DemoDelegate: NSObject, NSApplicationDelegate {
@@ -37,6 +38,9 @@ struct DesktopDemo: App {
 private struct DemoView: View {
   @ObservedObject var model: RingModel
   @State private var recordingConsent = false
+  @State private var includeMeasurements = false
+  @State private var showingReportExporter = false
+  @State private var reportDocument: CheckReportDocument?
 
   private var hardwareBusy: Bool { model.busy || model.recording || model.reading != nil }
 
@@ -52,6 +56,15 @@ private struct DemoView: View {
       footer
     }
     .tint(Color(red: 0.08, green: 0.44, blue: 0.39))
+    .fileExporter(
+      isPresented: $showingReportExporter, document: reportDocument, contentType: .json,
+      defaultFilename: "voice-ring-checks.json"
+    ) { result in
+      switch result {
+      case .success: model.reportSaved()
+      case .failure(let error): model.reportExportFailed(error)
+      }
+    }
     .confirmationDialog(
       t("Record from the ring?", "使用戒指录音？"), isPresented: $recordingConsent,
       titleVisibility: .visible
@@ -149,6 +162,7 @@ private struct DemoView: View {
   private var workspace: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 18) {
+        checkPanel
         GroupBox {
           VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -252,6 +266,97 @@ private struct DemoView: View {
     }
   }
 
+  private var checkPanel: some View {
+    GroupBox {
+      VStack(alignment: .leading, spacing: 12) {
+        HStack {
+          if model.checking {
+            Button(t("Stop test", "停止测试")) { model.stopChecks() }
+              .disabled(model.stoppingChecks)
+          } else {
+            Button(t("One-click test", "一键测试")) {
+              model.runChecks(includeMeasurements: includeMeasurements)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(hardwareBusy || model.scanning || model.touching || !model.isReady)
+          }
+          if model.checkReport != nil {
+            Button(t("Export report", "导出报告")) { exportReport() }
+          }
+          Spacer()
+          if !model.checks.isEmpty {
+            let done = model.checks.filter {
+              $0.result.status != .pending && $0.result.status != .running
+            }.count
+            Text("\(done) / \(model.checks.count)").font(.callout.monospacedDigit())
+          }
+        }
+
+        if !model.checking {
+          Toggle(
+            t("I’m wearing the ring · Include measurements", "已佩戴戒指 · 加测心率、血氧和温度"),
+            isOn: $includeMeasurements
+          )
+          .font(.callout)
+          .disabled(hardwareBusy)
+        }
+
+        if model.checks.isEmpty {
+          Text(t("Check connection, device data and saved records.", "检查连接、设备数据和已保存的记录。"))
+            .font(.callout).foregroundColor(.secondary)
+        } else {
+          ForEach(model.checks) { check in
+            HStack(alignment: .top, spacing: 10) {
+              if check.result.status == .running {
+                ProgressView().controlSize(.small).frame(width: 14)
+              } else {
+                Image(systemName: checkGlyph(check.result.status))
+                  .foregroundColor(checkColor(check.result.status)).frame(width: 14)
+                  .accessibilityHidden(true)
+              }
+              VStack(alignment: .leading, spacing: 3) {
+                Text(t(check.id.label.0, check.id.label.1))
+                if let detail = check.detail {
+                  Text(detail).font(.caption).foregroundColor(.secondary)
+                }
+              }
+              Spacer()
+              Text(t(check.result.status.label.0, check.result.status.label.1))
+                .font(.caption).foregroundColor(checkColor(check.result.status))
+            }
+          }
+        }
+      }
+      .padding(8)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    } label: {
+      Label(t("Automatic checks", "自动检查"), systemImage: "checklist")
+    }
+  }
+
+  private func checkGlyph(_ status: RingCheck.Status) -> String {
+    switch status {
+    case .passed: return "checkmark.circle.fill"
+    case .failed: return "exclamationmark.circle.fill"
+    case .skipped: return "minus.circle"
+    case .pending, .running: return "circle"
+    }
+  }
+
+  private func checkColor(_ status: RingCheck.Status) -> Color {
+    switch status {
+    case .passed: return .teal
+    case .failed: return .red
+    default: return .secondary
+    }
+  }
+
+  private func exportReport() {
+    guard let data = model.reportData() else { return }
+    reportDocument = CheckReportDocument(data: data)
+    showingReportExporter = true
+  }
+
   private var footer: some View {
     HStack(spacing: 10) {
       if model.busy {
@@ -312,5 +417,23 @@ private struct DemoView: View {
       number(result["oxygen"], unit: "%"),
       temperature,
     ].joined(separator: "  ·  ")
+  }
+}
+
+private struct CheckReportDocument: FileDocument {
+  static var readableContentTypes: [UTType] { [.json] }
+  let data: Data
+
+  init(data: Data) { self.data = data }
+
+  init(configuration: ReadConfiguration) throws {
+    guard let data = configuration.file.regularFileContents else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    self.data = data
+  }
+
+  func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    FileWrapper(regularFileWithContents: data)
   }
 }
