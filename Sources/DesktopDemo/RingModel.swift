@@ -53,6 +53,7 @@ final class RingModel: ObservableObject {
   private var closing = false
   private var testReading: Reading?
   private var finalMeasurement: Ring.Object?
+  private var testHistory: [Ring.Object] = []
   private var readyToClose: CheckedContinuation<Void, Never>?
 
   var isReady: Bool { ring != nil }
@@ -221,6 +222,7 @@ final class RingModel: ObservableObject {
     let startedAt = Date()
     checks = RingCheck.Kind.allCases.map(RingCheck.init)
     checkReport = nil
+    testHistory = []
     checking = true
     stoppingChecks = false
     var blocked = false
@@ -236,6 +238,7 @@ final class RingModel: ObservableObject {
       stoppingChecks = false
       testReading = nil
       finalMeasurement = nil
+      testHistory = []
     }
 
     for kind in order {
@@ -255,7 +258,11 @@ final class RingModel: ObservableObject {
         checks[index].result.status = .passed
       } catch  where stoppingChecks && (error as? CheckError) != .stopFailed {
         skipCheck(index, because: .cancelled)
-      } catch let issue as CheckError where [.selectDevice, .noData, .cancelled].contains(issue) {
+      } catch let issue as CheckError where [.noData, .noSleepSamples].contains(issue) {
+        checks[index].result.status = .noData
+        checks[index].result.reason = issue.rawValue
+        checks[index].detail = text(issue.label.0, issue.label.1)
+      } catch let issue as CheckError where [.selectDevice, .cancelled, .charging].contains(issue) {
         skipCheck(index, because: issue)
       } catch {
         let issue = error as? CheckError
@@ -331,16 +338,27 @@ final class RingModel: ObservableObject {
       guard let rows = try await session.call("syncHistory") as? [Ring.Object],
         rows.allSatisfy({ ($0["timestamp"] as? Double ?? 0) > 0 })
       else { throw CheckError.invalidResponse }
+      testHistory = rows
       historyCount = rows.count
       guard !rows.isEmpty else { throw CheckError.noData }
       return text("\(rows.count) samples", "\(rows.count) 条记录")
     case .sleep:
       guard connected else { throw CheckError.disconnected }
-      let since = Int64(Date().addingTimeInterval(-7 * 86_400).timeIntervalSince1970 * 1000)
+      let cutoff = Date().addingTimeInterval(-7 * 86_400).timeIntervalSince1970
+      let cachedSamples = testHistory.filter {
+        ($0["timestamp"] as? Double ?? 0) >= cutoff && $0["sleep_mode"] is Int
+      }
+      if !cachedSamples.isEmpty {
+        return text("\(cachedSamples.count) sampled points", "\(cachedSamples.count) 个采样点")
+      }
+      if let battery = state["battery"] as? Int, battery == 101 || battery == 102 {
+        throw CheckError.charging
+      }
+      let since = Int64(cutoff * 1000)
       guard let rows = try await session.call("sleep", ["since": since]) as? [Ring.Object],
         rows.allSatisfy({ $0["at"] is Double && $0["asleep"] is Bool })
       else { throw CheckError.invalidResponse }
-      guard !rows.isEmpty else { throw CheckError.noData }
+      guard !rows.isEmpty else { throw CheckError.noSleepSamples }
       return text("\(rows.count) sampled points", "\(rows.count) 个采样点")
     case .clips:
       try await loadClips(session)

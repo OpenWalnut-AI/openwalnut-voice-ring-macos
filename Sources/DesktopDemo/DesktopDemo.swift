@@ -38,7 +38,7 @@ struct DesktopDemo: App {
 private struct DemoView: View {
   @ObservedObject var model: RingModel
   @State private var recordingConsent = false
-  @State private var includeMeasurements = false
+  @State private var selectTestMode = false
   @State private var showingReportExporter = false
   @State private var reportDocument: CheckReportDocument?
 
@@ -56,6 +56,20 @@ private struct DemoView: View {
       footer
     }
     .tint(Color(red: 0.08, green: 0.44, blue: 0.39))
+    .alert(t("One-click test", "一键测试"), isPresented: $selectTestMode) {
+      Button(t("Ring worn · Run all checks", "已戴好戒指 · 运行全部测试")) {
+        model.runChecks(includeMeasurements: true)
+      }
+      Button(t("Only test connection and data", "只检查连接和数据")) {
+        model.runChecks(includeMeasurements: false)
+      }
+      Button(t("Cancel", "取消"), role: .cancel) {}
+    } message: {
+      Text(
+        t(
+          "Wear the ring and leave the charger before testing heart rate, oxygen and temperature.",
+          "测量心率、血氧和温度前，请将戒指取下充电座并戴好。"))
+    }
     .fileExporter(
       isPresented: $showingReportExporter, document: reportDocument, contentType: .json,
       defaultFilename: "voice-ring-checks.json"
@@ -275,7 +289,7 @@ private struct DemoView: View {
               .disabled(model.stoppingChecks)
           } else {
             Button(t("One-click test", "一键测试")) {
-              model.runChecks(includeMeasurements: includeMeasurements)
+              selectTestMode = true
             }
             .buttonStyle(.borderedProminent)
             .disabled(hardwareBusy || model.scanning || model.touching || !model.isReady)
@@ -290,15 +304,6 @@ private struct DemoView: View {
             }.count
             Text("\(done) / \(model.checks.count)").font(.callout.monospacedDigit())
           }
-        }
-
-        if !model.checking {
-          Toggle(
-            t("I’m wearing the ring · Include measurements", "已佩戴戒指 · 加测心率、血氧和温度"),
-            isOn: $includeMeasurements
-          )
-          .font(.callout)
-          .disabled(hardwareBusy)
         }
 
         if model.checks.isEmpty {
@@ -338,6 +343,7 @@ private struct DemoView: View {
     switch status {
     case .passed: return "checkmark.circle.fill"
     case .failed: return "exclamationmark.circle.fill"
+    case .noData: return "tray"
     case .skipped: return "minus.circle"
     case .pending, .running: return "circle"
     }

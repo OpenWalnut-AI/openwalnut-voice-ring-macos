@@ -28,7 +28,7 @@ struct RingCheck: Identifiable {
   }
 
   enum Status: String, Encodable {
-    case pending, running, passed, failed, skipped
+    case pending, running, passed, failed, noData, skipped
 
     var label: (String, String) {
       switch self {
@@ -36,6 +36,7 @@ struct RingCheck: Identifiable {
       case .running: return ("Running", "进行中")
       case .passed: return ("Passed", "通过")
       case .failed: return ("Failed", "失败")
+      case .noData: return ("No data", "无数据")
       case .skipped: return ("Skipped", "跳过")
       }
     }
@@ -57,7 +58,8 @@ struct RingCheck: Identifiable {
 
 enum CheckError: String, LocalizedError {
   case invalidResponse, noData, notSelected, cancelled, dependency
-  case selectDevice, disconnected, noFinal, noReading, sensorBusy, stopFailed
+  case selectDevice, disconnected, noFinal, noReading, sensorBusy, stopFailed, noSleepSamples,
+    charging
 
   var errorDescription: String? { label.0 }
 
@@ -65,6 +67,13 @@ enum CheckError: String, LocalizedError {
     switch self {
     case .invalidResponse: return ("Unexpected SDK response.", "SDK 返回格式无效。")
     case .noData: return ("No data available.", "暂无数据。")
+    case .noSleepSamples:
+      return (
+        "No sleep samples in the last 7 days. Wear the ring overnight and sync again.",
+        "最近 7 天没有睡眠采样。请佩戴戒指过夜后再次同步。"
+      )
+    case .charging:
+      return ("Take the ring off the charger and run the test again.", "请取下正在充电的戒指后重新测试。")
     case .notSelected: return ("Measurement checks were excluded.", "未选择测量测试。")
     case .cancelled: return ("Test stopped.", "测试已停止。")
     case .dependency: return ("An earlier required check did not pass.", "前置检查未通过。")
