@@ -1,3 +1,4 @@
+import CoreBluetooth
 import Foundation
 import SwiftUI
 import VoiceRing
@@ -80,7 +81,7 @@ final class RingModel: ObservableObject {
       self.devices = []
       self.scanning = true
       do {
-        try await session.call("prepare", ["request": true])
+        try await self.prepareBluetooth(session)
         try await session.call("scan")
         self.message = self.text("Scanning for nearby rings…", "正在扫描附近的戒指…")
       } catch {
@@ -95,7 +96,7 @@ final class RingModel: ObservableObject {
   func connect(_ device: Device?) {
     guard !connected else { return }
     run { session in
-      try await session.call("prepare", ["request": true])
+      try await self.prepareBluetooth(session)
       if let device {
         self.acceptState(try await session.call("connect", ["id": device.id]))
       } else {
@@ -174,6 +175,44 @@ final class RingModel: ObservableObject {
     }
     if let ring { await ring.close() }
     ring = nil
+  }
+
+  private func prepareBluetooth(_ session: Ring) async throws {
+    let awaitingPermission = CBManager.authorization == .notDetermined
+    if awaitingPermission {
+      message = text("Allow Bluetooth access in the macOS prompt.", "请在 macOS 提示中允许蓝牙访问。")
+    }
+    do {
+      try await session.call("prepare", ["request": true])
+    } catch {
+      guard awaitingPermission else { throw bluetoothError(fallback: error) }
+      // The SDK's radio timeout can elapse while the system prompt is still open.
+      for _ in 0..<60 {
+        guard !closing, CBManager.authorization == .notDetermined else { break }
+        try await Task.sleep(nanoseconds: 250_000_000)
+      }
+      guard !closing else { throw CancellationError() }
+      guard CBManager.authorization == .allowedAlways else {
+        throw bluetoothError(fallback: error)
+      }
+      try await session.call("prepare", ["request": false])
+    }
+  }
+
+  private func bluetoothError(fallback: Error) -> Error {
+    switch CBManager.authorization {
+    case .notDetermined:
+      return DemoBluetoothError(
+        message: text(
+          "Allow Bluetooth access, then select Scan again.", "允许蓝牙访问后，再点一次「扫描」。"))
+    case .denied, .restricted:
+      return DemoBluetoothError(
+        message: text(
+          "Bluetooth access is blocked. Check System Settings → Privacy & Security → Bluetooth.",
+          "蓝牙访问受限。请检查「系统设置 → 隐私与安全性 → 蓝牙」。"))
+    default:
+      return fallback
+    }
   }
 
   private func loadClips(_ session: Ring) async throws {
@@ -264,4 +303,9 @@ final class RingModel: ObservableObject {
     }
   }
 
+}
+
+private struct DemoBluetoothError: LocalizedError {
+  let message: String
+  var errorDescription: String? { message }
 }
