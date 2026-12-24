@@ -1,6 +1,12 @@
-# macOS integration
+# macOS SDK integration
+
+Use the native Swift SDK to connect to the ring and add health, recording and gesture features to a Mac app.
+
+[Setup](#swift-integration-examples) · [First connection](#discover-connect-and-shut-down) · [Feature examples](#choose-a-feature) · [Troubleshooting](#troubleshoot-on-macos) · [Command reference](./api.md)
 
 ## Swift integration examples
+
+### Set up in Xcode
 
 1. Set the app deployment target to macOS 12 or newer and use Xcode with Swift 5.9 or newer. The supplied XCFramework supports Apple silicon and Intel.
 2. In Xcode use **File → Add Package Dependencies**. Use the SDK repository URL and a pinned revision you can access, or add a complete local checkout. Add the **VoiceRing** product to the macOS app target. Keep `Package.swift` and `VoiceRingCore.xcframework` from the same revision.
@@ -16,47 +22,94 @@ Add this entry to the existing app Info.plist dictionary.
 
 ### Discover, connect and shut down
 
-Keep the `Ring` instance in your main-actor view model. Feed events into the view model with `onEvent` and switch on `type` before inspecting `value`. In a SwiftUI app, call `scan` from the Scan button, then `select` from the discovered device row. Call `close` on sign-out or session teardown. The callback and SDK calls are main-actor isolated. Keep a stable account identifier and one live session at a time.
+Keep one `Ring` instance in a main-actor view model for the signed-in account. Wire the Scan button to `scan()`, show a row for each `found` event and pass the selected row's ID to `connect(id:)`. After connecting, use the returned state to show battery and firmware. Close the session at sign-out.
 
 ```swift
 import VoiceRing
 
 @MainActor
 final class RingSession {
-    private var ring: Ring?
+    enum ConnectionError: Error {
+        case connectionFailed
+        case invalidState
+    }
 
-    func scan(accountID: String, render: @escaping (Ring.Object) -> Void) async throws {
-        if ring == nil {
-            ring = try await Ring.open(account: accountID)
-        }
-        guard let ring else { return }
-        ring.onEvent = render
+    let ring: Ring
+
+    init(accountID: String, onEvent: @escaping (Ring.Object) -> Void) async throws {
+        ring = try await Ring.open(account: accountID)
+        ring.onEvent = onEvent
+    }
+
+    func scan() async throws {
         try await ring.call("prepare", ["request": true])
         try await ring.call("scan")
     }
 
-    func select(_ id: String) async throws -> Ring.Object? {
-        guard let ring else { return nil }
-        return try await ring.call("connect", ["id": id]) as? Ring.Object
+    func connect(id: String) async throws -> Ring.Object {
+        guard let state = try await ring.call("connect", ["id": id]) as? Ring.Object,
+              state["connected"] as? Bool == true else {
+            throw ConnectionError.connectionFailed
+        }
+        guard let refreshed = try await ring.call("refresh") as? Ring.Object else {
+            throw ConnectionError.invalidState
+        }
+        return refreshed
     }
 
     func close() async {
-        await ring?.close()
-        ring = nil
+        await ring.close()
     }
 }
 ```
 
+A scan delivers device rows through `onEvent`. This is what a device event contains after decoding the Swift dictionary.
+
+```json
+{
+  "type": "found",
+  "value": {
+    "id": "8B1D9A1E-376F-4E4D-9900-1B4F7DE2B9E2",
+    "name": "OpenWalnut Voice Ring",
+    "rssi": -52
+  }
+}
+```
+
+| What you receive | What the app should do |
+| --- | --- |
+| `found` | Insert or update a row by `value.id`. Use the UUID returned by macOS when the user selects the row. |
+| `scanStopped` | Stop the loading indicator. If there are no rows, offer a rescan. |
+| `scanError` | Stop the loading indicator and show Bluetooth troubleshooting. |
+| `state` | Render from `value`. Enable device controls when `connected` is true. Clear active device progress on disconnect. |
+
 ### Reconnect and handle results
 
-- Register the event handler before scanning. Insert or update each `found` row by `value.id`. Store the Mac's CoreBluetooth UUID as reported. An identifier from Android or another Mac may not resolve.
-- Stop the loading indicator on `scanStopped` or `scanError`. Enable device controls only when the connect reply or a `state` event reports `connected: true`.
-- On a later launch, call `state`. When `savedId` exists, call `prepare` and then `reconnect`. If reconnection fails, offer Scan and let the user select the device again. `disconnect` keeps the selection. `forget` removes it and clears saved shortcuts.
-- `Ring.call` is `async throws` and accepts Swift dictionaries with JSON-compatible values. Check each result shape and handle `RingError` or other errors in the view model. Wait for one ring operation to finish before starting another. Cancel with the corresponding stop command when available. A lost connection should end any active progress UI.
+On a later launch, call `state` to check for a `savedId`. If one exists, call `prepare` and then `reconnect`. If reconnection fails, offer Scan so the user can select the ring again. A macOS UUID can differ from an identifier reported by another host. `disconnect` keeps the selection. `forget` removes it and clears saved shortcuts.
+
+`Ring.call` accepts Swift dictionaries with JSON-compatible values and can throw. Update the UI from the current state and relevant events. Run one device operation at a time and use the corresponding stop command to cancel active work.
+
+## Choose a feature
+
+| Feature | First call | What to wait for |
+| --- | --- | --- |
+| Heart rate, blood oxygen or temperature | [`measure`](#drive-a-measurement-from-an-event) | A matching terminal `vitals` event with a valid reading. |
+| Battery, firmware or sampling interval | [`refresh`, `details` or `interval`](#read-device-information-and-configure-the-ring) | The returned state. |
+| Health history or sleep | [`syncHistory` or `sleep`](#sync-history-and-read-sleep-samples) | A sample array. Show No data for an empty result. |
+| Voice recording | [`startVoiceRecording`](#save-replay-and-delete-a-recording) | Recording state and audio. After stop, check for a new clip ID. |
+| Touch, motion or pinch | [`startTouch`, `startImu` or `startPinch`](#use-touch-motion-pinch-and-system-hid) | The corresponding event stream. Stop when the feature closes. |
 
 ### Drive a measurement from an event
 
-Use the same connected session. Add these cases to your existing handler so discovery and connection updates still reach the UI. Clear any old reading when starting a check. The app's Stop button calls `stopMeasurement`. For heart rate use `kind: heartRate` and read `heartRate` in bpm. For blood oxygen use `kind: spo2` and read `oxygen` as a percentage. A start reply acknowledges the command. Only the matching final `vitals` event confirms a valid result.
+Wear the ring snugly and keep the hand still. Clear the previous reading before starting. Use the same connected session and route updates through its existing handler.
+
+| Reading | `kind` | Example duration | Value in `vitals` |
+| --- | --- | --- | --- |
+| Heart rate | `heartRate` | 30 seconds | `heartRate` in beats per minute. |
+| Blood oxygen | `spo2` | 30 seconds | `oxygen` as a percentage from 1 to 100. |
+| Temperature | `temperature` | 10 seconds | `temperature / 100` in °C. |
+
+Show the start reply as an active check. Use `progress` if present. Finish when a matching event supplies an `error` or `completed: true`. For a completion with no valid reading, show that outcome and let the user retry.
 
 ```swift
 import VoiceRing
@@ -71,7 +124,8 @@ func readTemperature(
 func renderTemperature(
     event: Ring.Object,
     showReading: (Double) -> Void,
-    showFailure: (String) -> Void
+    showFailure: (String) -> Void,
+    showNoReading: () -> Void
 ) {
     guard event["type"] as? String == "vitals",
           let reading = event["value"] as? Ring.Object,
@@ -79,15 +133,17 @@ func renderTemperature(
 
     if let error = reading["error"] as? String {
         showFailure(error)
-    } else if (reading["completed"] as? Bool) == true,
-              let raw = reading["temperature"] as? Double,
-              raw.isFinite, raw > 0 {
+    } else if (reading["completed"] as? Bool) == true {
+        guard let raw = reading["temperature"] as? Double, raw.isFinite, raw > 0 else {
+            showNoReading()
+            return
+        }
         showReading(raw / 100)
     }
 }
 ```
 
-Call `renderTemperature` from your session's existing event handler. The SDK emits `vitals` and `state` for this operation. Maintain one handler per session and avoid attaching a new handler for each button press. For a production UI, route progress, completion, invalid readings, timeout and disconnection through the same measurement state.
+Call `renderTemperature` from your existing handler while a temperature check is active. The Stop button calls `stopMeasurement`. Handle a missing terminal event by ending the progress UI and stopping the measurement if the link is still active. A disconnected session can offer reconnect and retry.
 
 ### Read device information and configure the ring
 
@@ -131,7 +187,12 @@ func syncHealth(on ring: Ring) async throws
 }
 ```
 
-Convert history `timestamp` from Unix seconds. Convert sleep `at` and the `since` argument from Unix milliseconds. History is newest first and includes up to 80 recent samples. Read `sleep_stage` when present for awake, light, deep and REM states. The dedicated sleep reply contains sampled `source`, `at` and `asleep` values. An empty array after a valid, idle read means there are no samples to display. Surface thrown errors separately. The SDK exposes samples and stages without a vendor sleep score.
+| Field | Unit | Convert to Swift `Date` |
+| --- | --- | --- |
+| History `timestamp` | Unix seconds | `Date(timeIntervalSince1970: timestamp)` |
+| Sleep `at` and clip `at` | Unix milliseconds | `Date(timeIntervalSince1970: milliseconds / 1000)` |
+
+Pass the sleep `since` argument in Unix milliseconds. History is newest first and includes up to 80 recent samples. Read `sleep_stage` when present for awake, light, deep and REM states. The dedicated sleep reply contains sampled `source`, `at` and `asleep` values. An empty array after a valid, idle read means there are no samples to display. Surface thrown errors separately. The SDK exposes samples and stages without a vendor sleep score.
 
 ### Save, replay and delete a recording
 
@@ -202,3 +263,16 @@ macOS handles HID pairing and key routing. Check that the intended Mac app recei
 | Commands fail after sign-out | Wait for `close()` to finish, then open a session for the new account. Each session has its own saved settings and recordings. |
 
 The SDK uses the app's Application Support directory under `OpenWalnutVoiceRing`. The location is inside the app container when sandboxed. Keep account identifiers, health readings, file paths and audio out of routine logs and analytics.
+
+## Verify your integration
+
+| Check | Expected result |
+| --- | --- |
+| Scan and select a physical ring | A device row appears and battery and firmware load after selection. |
+| Reopen the app with the same account | The saved ring reconnects, or the Scan action stays available if the device is out of range. |
+| Start and stop a measurement | The progress UI closes on a final reading, error or user cancellation. |
+| Sync history twice | The same sample appears once in the app's history. An empty sleep query shows No data. |
+| Record, save and play with consent | A new clip ID appears and replays once. Earlier clips stay available. |
+| Close or switch accounts | Active device work ends and the new session loads its own saved settings. |
+
+Use the [feature guide](./features.md) for common result shapes and the [SDK demo](../README.md#run-the-desktop-demo) to compare behavior.
