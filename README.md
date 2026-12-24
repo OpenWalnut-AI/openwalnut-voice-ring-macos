@@ -1,5 +1,7 @@
 # OpenWalnut Voice Ring for macOS
 
+[Integration examples](docs/integration.md) · [Feature guide](docs/features.md) · [Command reference](docs/api.md)
+
 Native Swift package for macOS 12+, Swift 5.9+, arm64 and x86_64. The package includes a protected static XCFramework and uses CoreBluetooth and AVFoundation. No Flutter installation is needed. Keep the QuickJS license with distributions.
 
 ## Run the desktop demo
